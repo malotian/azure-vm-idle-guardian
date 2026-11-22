@@ -18,7 +18,11 @@ param(
     [string]$NtfyTopic = ("$VmName-idle-" + [guid]::NewGuid().ToString("N").Substring(0, 6)),
 
     [Parameter(Mandatory = $false)]
-    [int]$IdleThresholdMinutes = 60,
+    [int]$NotificationIntervalMinutes = 15,
+
+    [Parameter(Mandatory = $false)]
+    [Alias("IdleThresholdMinutes")]
+    [int]$AutoShutdownTimeoutMinutes = 60,
 
     [Parameter(Mandatory = $false)]
     [double]$MaxAvgCpuPercent = 5.0,
@@ -62,10 +66,10 @@ $configPayload = @{
     vmName                      = $VmName
     resourceGroup               = $ResourceGroup
     subscriptionId              = $SubscriptionId
-    idleThresholdMinutes        = $IdleThresholdMinutes
+    notificationIntervalMinutes = $NotificationIntervalMinutes
+    autoShutdownTimeoutMinutes  = $AutoShutdownTimeoutMinutes
     maxAvgCpuPercent            = $MaxAvgCpuPercent
     maxAvgNetKbps               = $MaxAvgNetKbps
-    notificationCooldownMinutes = $IdleThresholdMinutes
     ntfyServerUrl               = "https://ntfy.sh"
     ntfyTopic                   = $NtfyTopic
     shutdownCallbackUrl         = $CallbackUrl

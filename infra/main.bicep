@@ -1,4 +1,4 @@
-@description('Name of the target Azure Virtual Machine to monitor and deallocate.')
+@description('Name of the target Azure Virtual Machine to monitor and manage.')
 param vmName string
 
 @description('Azure region for the Logic App workflow (defaults to resource group location).')
@@ -13,8 +13,22 @@ param ntfyServerUrl string = 'https://ntfy.sh'
 @description('Name of the Logic App workflow to create.')
 param logicAppName string = 'la-${vmName}-shutdown-action'
 
+@secure()
+@description('Optional Logic App callback URL to attach a 1-tap Start button on Stopped notifications.')
+param startCallbackUrl string = ''
+
 // Built-in Role Definition ID for "Virtual Machine Contributor"
 var vmContributorRoleId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '9980e02c-c2be-4d73-94e8-173b1dc7cf3c')
+
+var stoppedActions = empty(startCallbackUrl) ? [] : [
+  {
+    action: 'http'
+    label: 'Start'
+    method: 'GET'
+    url: '${startCallbackUrl}&decision=restart'
+    clear: true
+  }
+]
 
 resource existingVm 'Microsoft.Compute/virtualMachines@2024-07-01' existing = {
   name: vmName
@@ -43,84 +57,212 @@ resource shutdownLogicApp 'Microsoft.Logic/workflows@2019-05-01' = {
       }
       actions: {
         Check_Decision: {
-          type: 'If'
-          expression: {
-            and: [
-              {
-                equals: [
-                  '@triggerOutputs()?[\'queries\']?[\'decision\']'
-                  'approve'
-                ]
+          type: 'Switch'
+          expression: '@coalesce(triggerOutputs()?[\'queries\']?[\'decision\'], \'continue\')'
+          cases: {
+            Approve_Stop: {
+              case: 'approve'
+              actions: {
+                Response_Approved: {
+                  type: 'Response'
+                  kind: 'Http'
+                  inputs: {
+                    statusCode: 200
+                    body: {
+                      status: 'stopping'
+                    }
+                  }
+                  runAfter: {}
+                }
+                Deallocate_VM: {
+                  type: 'Http'
+                  inputs: {
+                    method: 'POST'
+                    uri: '${environment().resourceManager}${existingVm.id}/deallocate?api-version=2024-07-01'
+                    authentication: {
+                      type: 'ManagedServiceIdentity'
+                      audience: environment().resourceManager
+                    }
+                  }
+                  runAfter: {
+                    Response_Approved: [
+                      'Succeeded'
+                    ]
+                  }
+                }
+                Notify_Shutdown_Complete: {
+                  type: 'Http'
+                  inputs: {
+                    method: 'POST'
+                    uri: ntfyServerUrl
+                    headers: {
+                      'Content-Type': 'application/json; charset=utf-8'
+                    }
+                    body: {
+                      topic: ntfyTopic
+                      sequence_id: '${vmName}-idle-alert'
+                      title: '@{if(equals(triggerOutputs()?[\'queries\']?[\'reason\'], \'timeout\'), \'Auto-stopped · ${vmName}\', \'Stopped · ${vmName}\')}'
+                      message: 'Billing paused'
+                      priority: 3
+                      tags: [
+                        'white_check_mark'
+                      ]
+                      actions: stoppedActions
+                    }
+                  }
+                  runAfter: {
+                    Deallocate_VM: [
+                      'Succeeded'
+                    ]
+                  }
+                }
               }
-            ]
+            }
+            Start_Or_Restart: {
+              case: 'restart'
+              actions: {
+                Response_Restarting: {
+                  type: 'Response'
+                  kind: 'Http'
+                  inputs: {
+                    statusCode: 200
+                    body: {
+                      status: 'starting_or_restarting'
+                    }
+                  }
+                  runAfter: {}
+                }
+                Get_VM_State: {
+                  type: 'Http'
+                  inputs: {
+                    method: 'GET'
+                    uri: '${environment().resourceManager}${existingVm.id}/instanceView?api-version=2024-07-01'
+                    authentication: {
+                      type: 'ManagedServiceIdentity'
+                      audience: environment().resourceManager
+                    }
+                  }
+                  runAfter: {
+                    Response_Restarting: [
+                      'Succeeded'
+                    ]
+                  }
+                }
+                Check_Running: {
+                  type: 'If'
+                  expression: {
+                    and: [
+                      {
+                        contains: [
+                          '@string(body(\'Get_VM_State\')?[\'statuses\'])'
+                          'PowerState/running'
+                        ]
+                      }
+                    ]
+                  }
+                  actions: {
+                    Restart_VM: {
+                      type: 'Http'
+                      inputs: {
+                        method: 'POST'
+                        uri: '${environment().resourceManager}${existingVm.id}/restart?api-version=2024-07-01'
+                        authentication: {
+                          type: 'ManagedServiceIdentity'
+                          audience: environment().resourceManager
+                        }
+                      }
+                      runAfter: {}
+                    }
+                    Notify_Restarted: {
+                      type: 'Http'
+                      inputs: {
+                        method: 'POST'
+                        uri: ntfyServerUrl
+                        headers: {
+                          'Content-Type': 'application/json; charset=utf-8'
+                        }
+                        body: {
+                          topic: ntfyTopic
+                          sequence_id: '${vmName}-idle-alert'
+                          title: 'Restarted · ${vmName}'
+                          message: 'VM online'
+                          priority: 3
+                          tags: [
+                            'arrows_counterclockwise'
+                          ]
+                        }
+                      }
+                      runAfter: {
+                        Restart_VM: [
+                          'Succeeded'
+                        ]
+                      }
+                    }
+                  }
+                  else: {
+                    actions: {
+                      Start_VM: {
+                        type: 'Http'
+                        inputs: {
+                          method: 'POST'
+                          uri: '${environment().resourceManager}${existingVm.id}/start?api-version=2024-07-01'
+                          authentication: {
+                            type: 'ManagedServiceIdentity'
+                            audience: environment().resourceManager
+                          }
+                        }
+                        runAfter: {}
+                      }
+                      Notify_Started: {
+                        type: 'Http'
+                        inputs: {
+                          method: 'POST'
+                          uri: ntfyServerUrl
+                          headers: {
+                            'Content-Type': 'application/json; charset=utf-8'
+                          }
+                          body: {
+                            topic: ntfyTopic
+                            sequence_id: '${vmName}-idle-alert'
+                            title: 'Started · ${vmName}'
+                            message: 'VM online'
+                            priority: 3
+                            tags: [
+                              'rocket'
+                            ]
+                          }
+                        }
+                        runAfter: {
+                          Start_VM: [
+                            'Succeeded'
+                          ]
+                        }
+                      }
+                    }
+                  }
+                  runAfter: {
+                    Get_VM_State: [
+                      'Succeeded'
+                    ]
+                  }
+                }
+              }
+            }
           }
-          actions: {
-            Response_Approved: {
-              type: 'Response'
-              kind: 'Http'
-              inputs: {
-                statusCode: 200
-                body: {
-                  status: 'shutting_down'
-                }
-              }
-              runAfter: {}
-            }
-            Deallocate_VM: {
-              type: 'Http'
-              inputs: {
-                method: 'POST'
-                uri: '${environment().resourceManager}${existingVm.id}/deallocate?api-version=2024-07-01'
-                authentication: {
-                  type: 'ManagedServiceIdentity'
-                  audience: environment().resourceManager
-                }
-              }
-              runAfter: {
-                Response_Approved: [
-                  'Succeeded'
-                ]
-              }
-            }
-            Notify_Shutdown_Complete: {
-              type: 'Http'
-              inputs: {
-                method: 'POST'
-                uri: ntfyServerUrl
-                headers: {
-                  'Content-Type': 'application/json; charset=utf-8'
-                }
-                body: {
-                  topic: ntfyTopic
-                  title: '${vmName} stopped'
-                  message: 'VM deallocated. Billing paused.'
-                  priority: 3
-                  tags: [
-                    'white_check_mark'
-                  ]
-                }
-              }
-              runAfter: {
-                Deallocate_VM: [
-                  'Succeeded'
-                ]
-              }
-            }
-          }
-          else: {
+          default: {
             actions: {
-              Response_Skipped: {
+              Response_Continued: {
                 type: 'Response'
                 kind: 'Http'
                 inputs: {
                   statusCode: 200
                   body: {
-                    status: 'skipped'
+                    status: 'continued'
                   }
                 }
                 runAfter: {}
               }
-              Notify_Skipped: {
+              Notify_Continued: {
                 type: 'Http'
                 inputs: {
                   method: 'POST'
@@ -130,16 +272,17 @@ resource shutdownLogicApp 'Microsoft.Logic/workflows@2019-05-01' = {
                   }
                   body: {
                     topic: ntfyTopic
-                    title: 'Shutdown skipped'
-                    message: '${vmName} stays running (snoozed 1h).'
+                    sequence_id: '${vmName}-idle-alert'
+                    title: 'Kept on · ${vmName}'
+                    message: 'Reset 1h'
                     priority: 2
                     tags: [
-                      'clock1'
+                      'arrow_forward'
                     ]
                   }
                 }
                 runAfter: {
-                  Response_Skipped: [
+                  Response_Continued: [
                     'Succeeded'
                   ]
                 }
