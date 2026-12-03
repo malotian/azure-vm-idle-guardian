@@ -14,3 +14,7 @@ infra/*.generated.json
 Thumbs.db
 .vscode/
 .idea/
+
+# Per-VM real configs (contain secret callback URLs); sanitized copies live in config/examples/
+config/config.*.json
+!config/config.example.json

@@ -1,0 +1,14 @@
+{
+  "vmName": "malotian-vm-win-11",
+  "resourceGroup": "malotian-resource-group-canada-central",
+  "subscriptionId": "<subscription-id>",
+  "location": "canadacentral",
+  "logicAppName": "la-malotian-vm-shutdown-action",
+  "notificationIntervalMinutes": 15,
+  "autoShutdownTimeoutMinutes": 60,
+  "maxAvgCpuPercent": 15.0,
+  "maxAvgNetKbps": 250.0,
+  "ntfyServerUrl": "https://ntfy.sh",
+  "ntfyTopic": "<your-secret-ntfy-topic>",
+  "shutdownCallbackUrl": "<Logic App callback URL from main.bicep output>"
+}
